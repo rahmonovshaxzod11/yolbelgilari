@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Yo'l ko'zi</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--asphalt:#15171a;--panel:#1f2226;--line:#33373d;--text:#eceff1;--muted:#9aa3ab;
+--sign:#ffb400;--ped:#3ddc97;--alert:#ff4d3d}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--asphalt);color:var(--text);
+font-family:Overpass,system-ui,sans-serif}
+body{display:flex;flex-direction:column;height:100dvh;
+padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;
+border-bottom:1px solid var(--line)}
+h1{font-size:20px;font-weight:800;margin:0;letter-spacing:.2px}
+#stat{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+#stage{position:relative;flex:1;min-height:0;background:#000}
+#stage video,#stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#alert{position:absolute;left:12px;right:12px;top:12px;padding:12px 14px;border-radius:8px;
+background:var(--alert);color:#fff;font-weight:800;font-size:18px;display:none}
+#empty{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;
+color:var(--muted);line-height:1.5}
+#empty b{display:block;color:var(--text);font-size:20px;margin-bottom:6px}
+#legend{position:absolute;left:12px;bottom:12px;display:flex;gap:6px;flex-wrap:wrap;max-width:calc(100% - 24px)}
+.chip{background:rgba(0,0,0,.65);border-radius:6px;padding:4px 8px;font-size:13px;font-weight:600}
+.chip.sign{color:var(--sign)}.chip.person{color:var(--ped)}
+footer{display:flex;gap:10px;align-items:center;padding:12px 14px;background:var(--panel);
+border-top:1px solid var(--line);flex-wrap:wrap}
+button{font:inherit;font-weight:800;border:0;border-radius:8px;padding:12px 18px;cursor:pointer;
+background:var(--sign);color:#1a1300;min-height:44px}
+button.sec{background:var(--asphalt);color:var(--text);border:1px solid var(--line)}
+button:focus-visible,input:focus-visible{outline:3px solid #fff;outline-offset:2px}
+label{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted);flex:1;min-width:180px}
+input[type=range]{flex:1;accent-color:var(--sign)}
+@media(prefers-reduced-motion:no-preference){#alert{animation:p .6s ease-in-out infinite alternate}}
+@keyframes p{to{opacity:.75}}
+</style>
+</head>
+<body>
+<header><h1>Yo'l ko'zi</h1><div id="stat">O'chiq</div></header>
+<div id="stage">
+  <video id="v" playsinline muted></video>
+  <canvas id="c"></canvas>
+  <div id="alert" role="alert">Piyoda yaqin! Tezlikni pasaytiring</div>
+  <div id="empty"><div><b>Kamerani yoqing</b>Yo'l belgilari va piyodalar real vaqtda aniqlanadi.</div></div>
+  <div id="legend"></div>
+</div>
+<footer>
+  <button id="go">Boshlash</button>
+  <button id="flip" class="sec">Kamerani almashtirish</button>
+  <label>Aniqlik <input id="conf" type="range" min="0.2" max="0.8" step="0.05" value="0.4"><span id="cv">0.40</span></label>
+</footer>
+<script>
+const $=id=>document.getElementById(id);
+const v=$('v'),c=$('c'),ctx=c.getContext('2d'),cap=document.createElement('canvas'),cctx=cap.getContext('2d');
+const COL={sign:'#ffb400',person:'#3ddc97'};
+let ws,stream,running=false,busy=false,sentAt=0,facing='environment',fps=0,last=performance.now();
+
+async function startCam(){
+  if(stream) stream.getTracks().forEach(t=>t.stop());
+  if(!navigator.mediaDevices?.getUserMedia){
+    $('empty').innerHTML='<div><b>Kamera ishlamayapti</b>Sahifa HTTPS orqali ochilishi kerak.</div>';
+    throw new Error('no camera');
+  }
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,
+    video:{facingMode:facing,width:{ideal:1280},height:{ideal:720}}});
+  v.srcObject=stream; await v.play(); $('empty').style.display='none';
+}
+function connect(){
+  return new Promise((res,rej)=>{
+    ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
+    ws.binaryType='arraybuffer';
+    ws.onopen=()=>{sendConf();res()};
+    ws.onerror=()=>rej(new Error('ws'));
+    ws.onclose=()=>{if(running)stop('Aloqa uzildi')};
+    ws.onmessage=e=>{busy=false;draw(JSON.parse(e.data))};
+  });
+}
+function sendConf(){ if(ws?.readyState===1) ws.send(JSON.stringify({conf:+$('conf').value})); }
+function loop(){
+  if(!running) return;
+  const now=performance.now();
+  if(busy && now-sentAt>2500) busy=false;
+  if(!busy && ws.readyState===1 && v.videoWidth){
+    const w=640,h=Math.round(w*v.videoHeight/v.videoWidth);
+    cap.width=w;cap.height=h;cctx.drawImage(v,0,0,w,h);
+    busy=true;sentAt=now;
+    cap.toBlob(b=>b&&b.arrayBuffer().then(buf=>ws.readyState===1&&ws.send(buf)),'image/jpeg',.6);
+  }
+  requestAnimationFrame(loop);
+}
+function draw(r){
+  c.width=r.w;c.height=r.h;ctx.clearRect(0,0,r.w,r.h);
+  const lw=Math.max(2,r.w/250),fs=Math.max(13,r.w/42);
+  ctx.font=`600 ${fs}px Overpass,system-ui,sans-serif`;ctx.textBaseline='top';
+  let near=false;const seen={};
+  for(const d of r.d){
+    const [x1,y1,x2,y2]=d.b,col=COL[d.k];
+    ctx.strokeStyle=col;ctx.lineWidth=lw;ctx.strokeRect(x1,y1,x2-x1,y2-y1);
+    const t=`${d.l} ${Math.round(d.c*100)}%`,tw=ctx.measureText(t).width+10;
+    const ty=y1-fs-6<0?y1:y1-fs-6;
+    ctx.fillStyle=col;ctx.fillRect(x1,ty,tw,fs+6);
+    ctx.fillStyle='#111';ctx.fillText(t,x1+5,ty+3);
+    seen[d.k+'|'+d.l]=d.k;
+    if(d.k==='person'&&(y2-y1)>r.h*0.35) near=true;
+  }
+  $('alert').style.display=near?'block':'none';
+  if(near&&navigator.vibrate) navigator.vibrate(120);
+  $('legend').innerHTML=Object.keys(seen).map(k=>{const[kind,l]=k.split('|');
+    return `<span class="chip ${kind}"></span>`.replace('></span>','>'+l.replace(/</g,'&lt;')+'</span>')}).join('');
+  const n=performance.now();fps=fps*.8+(1000/(n-last))*.2;last=n;
+  $('stat').textContent=`${fps.toFixed(0)} FPS · ${r.ms} ms · ${r.d.length} ta obyekt`;
+}
+async function start(){
+  try{
+    $('go').disabled=true;$('stat').textContent='Ulanmoqda...';
+    await startCam();await connect();
+    running=true;$('go').textContent='To\'xtatish';$('go').disabled=false;loop();
+  }catch(e){
+    $('go').disabled=false;
+    if(e.name==='NotAllowedError') stop('Kameraga ruxsat bering');
+    else stop('Ulanib bo\'lmadi');
+  }
+}
+function stop(msg='O\'chiq'){
+  running=false;busy=false;ws&&ws.close();
+  stream&&stream.getTracks().forEach(t=>t.stop());
+  ctx.clearRect(0,0,c.width,c.height);$('alert').style.display='none';
+  $('legend').innerHTML='';$('empty').style.display='grid';
+  $('empty').innerHTML='<div><b>Kamerani yoqing</b>Yo\'l belgilari va piyodalar real vaqtda aniqlanadi.</div>';
+  $('go').textContent='Boshlash';$('go').disabled=false;$('stat').textContent=msg;
+}
+$('go').onclick=()=>running?stop():start();
+$('flip').onclick=async()=>{facing=facing==='environment'?'user':'environment';if(running)await startCam()};
+$('conf').oninput=e=>{$('cv').textContent=(+e.target.value).toFixed(2);sendConf()};
+</script>
+</body>
+</html>
